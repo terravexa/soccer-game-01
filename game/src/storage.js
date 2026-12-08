@@ -1,6 +1,7 @@
 // Local records kept in localStorage: champions, top scorers, best results
 // and settings. Everything is best-effort — a missing store is not an error.
-const KEY = 'pocket-strikers-league-v1';
+const KEY = 'pocket-strikers-league-v2';
+const CAREER_KEY = 'pocket-strikers-league-v2-career';
 
 function load() {
   try {
@@ -36,4 +37,24 @@ export const Records = {
 
   champions() { return this.data.champions; },
   results() { return this.data.results; },
+};
+
+// Career mode persistence: the whole career state as one JSON blob.
+export const CareerStore = {
+  save(career) {
+    try { localStorage.setItem(CAREER_KEY, JSON.stringify(career)); } catch { /* storage is a bonus */ }
+  },
+
+  load() {
+    try {
+      const raw = localStorage.getItem(CAREER_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  },
+
+  clear() {
+    try { localStorage.removeItem(CAREER_KEY); } catch { /* ignore */ }
+  },
 };

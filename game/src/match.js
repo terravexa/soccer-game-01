@@ -1,12 +1,17 @@
-// Match engine: kickoff, clock, goals, restarts, extra time and penalties.
+// Match engine: kickoff, clock, goals, restarts, fouls and free kicks,
+// corner routines, substitutions, extra time and penalties.
 // Team 0 attacks the right-hand goal all match; team 1 attacks the left.
-import { PITCH, GOAL, SQUADS, FORMATIONS, PLAYER_R, BALL_R } from './config.js';
+import { PITCH, GOAL, SQUADS, FORMATIONS, PLAYER_R, BALL_R, MAX_SUBS } from './config.js';
 import { clamp, dist, makeRng, pick } from './random.js';
 import {
   makeBall, makePlayer, moveToward, clampToPitch, clampOutOfGoal,
   stepBall, bouncePosts, checkGoal, tryTrap, tryTackle, dribble, goalMouthY,
 } from './physics.js';
 import { updateAI, shootBall, passBall, bestPassTarget, formationSpot } from './ai.js';
+import {
+  goalLine, saveLine, missLine, postLine, tackleLine, foulLine, subLine,
+  cornerLine, weatherLine, previewLine, halfTimeLine, fullTimeLine,
+} from './commentary.js';
 
 export const PHASES = { PLAY: 'play', GOAL: 'goal', RESTART: 'restart', HALF: 'half', FULL: 'full', PENALTIES: 'penalties' };
 
@@ -17,6 +22,9 @@ export class Match {
     this.difficulty = opts.difficulty;
     this.mentalities = [opts.mentalityHome, opts.mentalityAway];
     this.weather = opts.weather;
+    this.cornerRoutine = opts.cornerRoutine || 'far';
+    this.stadium = opts.home.stadium || 'The Stadium';
+    this.attendance = Math.round(opts.home.capacity * (0.55 + (opts.rng ? opts.rng() : Math.random()) * 0.4));
     this.rng = opts.rng || makeRng((Math.random() * 1e9) | 0);
     this.humanTeam = opts.humanTeam ?? 0;
     this.autopilot = !!opts.autopilot;
@@ -29,7 +37,14 @@ export class Match {
     this.phase = PHASES.PLAY;
     this.phaseT = 0;
     this.scorers = [[], []];
-    this.stats = [{ shots: 0, passes: 0, poss: 0 }, { shots: 0, passes: 0, poss: 0 }];
+    this.stats = [{ shots: 0, passes: 0, poss: 0, saves: 0 }, { shots: 0, passes: 0, poss: 0, saves: 0 }];
+    // Per-player stats, keyed by player name: { goals, assists, shots, passes, team }.
+    this.pstats = {};
+    this.fouls = [0, 0];
+    this.subsUsed = 0;
+    this.subs = []; // { in: name, out: name }
+    this.freeKick = null; // { team } while a free kick is being taken
+    this.pendingCorner = null; // { routine, taker } while a corner is delivered
     this.events = [];
     this.shotPower = 0;
     this.shotCharging = false;
@@ -37,13 +52,17 @@ export class Match {
     this.winner = -1;
     this.players = [];
     for (let t = 0; t < 2; t += 1) {
-      const squad = SQUADS[this.teams[t].id];
-      for (let i = 0; i < 11; i += 1) this.players.push(makePlayer(t, i, squad[i]));
+      // A career match may hand in developed squads; otherwise the base ones.
+      const squad = (opts.squads && opts.squads[this.teams[t].id]) || SQUADS[this.teams[t].id];
+      for (let i = 0; i < squad.length; i += 1) this.players.push(makePlayer(t, i, squad[i]));
     }
     this.ball = makeBall();
     this.controlled = null;
     this.kickoff(0);
-    this.log(`Kick-off! ${this.teams[0].name} vs ${this.teams[1].name} — ${this.weather.name}.`);
+    const homeStar = this.players.filter((p) => p.team === 0 && p.idx >= 9).sort((a, b) => b.shot - a.shot)[0];
+    const awayStar = this.players.filter((p) => p.team === 1 && p.idx >= 9).sort((a, b) => b.shot - a.shot)[0];
+    this.log(previewLine(this.rng, this.teams[0], this.teams[1], homeStar ? homeStar.name : 'the striker', awayStar ? awayStar.name : 'the striker'));
+    this.log(`${this.stadium} — ${this.attendance.toLocaleString('en-US')} in the crowd. ${weatherLine(this.rng, this.weather)}`);
   }
 
   minute() {
@@ -65,6 +84,23 @@ export class Match {
     this.onEvent(text);
   }
 
+  // Record a player's contribution (goals, assists, shots, passes).
+  stat(name, team, field, n) {
+    if (!this.pstats[name]) this.pstats[name] = { goals: 0, assists: 0, shots: 0, passes: 0, team };
+    this.pstats[name][field] += n || 1;
+  }
+
+  // Man of the match: most goal contributions, then most shots.
+  manOfTheMatch() {
+    let best = null;
+    let bestScore = -1;
+    for (const [name, st] of Object.entries(this.pstats)) {
+      const s = st.goals * 3 + st.assists * 2 + st.shots * 0.2;
+      if (s > bestScore) { bestScore = s; best = { name, ...st }; }
+    }
+    return best;
+  }
+
   placeFormation(kickoffTeam) {
     for (const p of this.players) {
       const dir = p.team === 0 ? 1 : -1;
@@ -74,10 +110,17 @@ export class Match {
       if (p.idx === 0) {
         sx = 0.045;
         sy = 0.5;
-      } else {
+      } else if (p.idx < 11) {
         const spot = form[p.idx - 1];
         sx = spot[0];
         sy = spot[1];
+      } else {
+        // The bench waits by the touchline, out of the way of play.
+        p.x = PITCH.x - 52;
+        p.y = PITCH.y + 60 + (p.idx - 11) * 88;
+        p.vx = 0; p.vy = 0;
+        p.face = dir === 1 ? 0 : Math.PI;
+        continue;
       }
       if (dir === -1) sx = 1 - sx;
       p.x = PITCH.x + sx * PITCH.w;
@@ -86,7 +129,7 @@ export class Match {
       p.face = dir === 1 ? 0 : Math.PI;
     }
     // Kickoff: two forwards by the centre spot.
-    const fw = this.players.filter((p) => p.team === kickoffTeam && p.idx >= 9);
+    const fw = this.players.filter((p) => p.team === kickoffTeam && p.idx >= 9 && p.idx < 11);
     fw[0].x = PITCH.x + PITCH.w / 2 - 24;
     fw[0].y = PITCH.y + PITCH.h / 2;
     if (fw[1]) { fw[1].x = PITCH.x + PITCH.w / 2 + 24; fw[1].y = PITCH.y + PITCH.h / 2 + 26; }
@@ -108,11 +151,45 @@ export class Match {
     let best = null;
     let bd = 1e9;
     for (const p of this.players) {
-      if (p.team !== team || p.idx === 0) continue;
+      if (p.team !== team || p.idx === 0 || p.idx >= 11) continue;
       const d = dist(p.x, p.y, this.ball.x, this.ball.y);
       if (d < bd) { bd = d; best = p; }
     }
     return best;
+  }
+
+  benchPlayers(team) {
+    return this.players.filter((p) => p.team === team && p.idx >= 11);
+  }
+
+  // Swap a bench player in for the most tired outfield starter (max 3).
+  // Returns the substitution, or null when none is possible.
+  substitute(benchIdx) {
+    if (this.subsUsed >= MAX_SUBS) return null;
+    const bench = this.benchPlayers(this.humanTeam);
+    const incoming = bench[benchIdx];
+    if (!incoming) return null;
+    const starters = this.players.filter((p) => p.team === this.humanTeam && p.idx >= 1 && p.idx < 11);
+    if (starters.length === 0) return null;
+    const outgoing = starters.slice().sort((a, b) => a.stamina - b.stamina)[0];
+    // Swap squad slots: the substitute takes the starter's place on the
+    // pitch, the starter takes the bench slot (and the bench spot).
+    const outIdx = outgoing.idx;
+    outgoing.idx = incoming.idx;
+    incoming.idx = outIdx;
+    incoming.x = outgoing.x;
+    incoming.y = outgoing.y;
+    incoming.stamina = 100;
+    incoming.vx = 0; incoming.vy = 0;
+    outgoing.x = PITCH.x - 52;
+    outgoing.y = PITCH.y + 60 + (incoming.idx - 11) * 88;
+    outgoing.vx = 0; outgoing.vy = 0;
+    this.subsUsed += 1;
+    this.subs.push({ in: incoming.name, out: outgoing.name });
+    if (this.controlled === outgoing) this.controlled = incoming;
+    this.log(subLine(this.rng, incoming.name, outgoing.name, this.teams[this.humanTeam].name));
+    this.onEvent('sub');
+    return this.subs[this.subs.length - 1];
   }
 
   movePlayer(p, tx, ty, dt, sprint) {
@@ -170,6 +247,55 @@ export class Match {
     }
   }
 
+  // A late tackle becomes a foul: free kick to the fouled team, taken
+  // from the spot by their nearest player.
+  commitFoul(fouled, tackler) {
+    const team = fouled.team;
+    this.fouls[tackler.team] += 1;
+    const ball = this.ball;
+    ball.owner = null;
+    ball.vx = 0; ball.vy = 0; ball.z = 0; ball.vz = 0;
+    ball.x = fouled.x;
+    ball.y = fouled.y;
+    ball.lastTouch = team;
+    const taker = this.players.filter((p) => p.team === team && p.idx >= 1 && p.idx < 11)
+      .sort((a, b) => dist(a.x, a.y, ball.x, ball.y) - dist(b.x, b.y, ball.x, ball.y))[0];
+    taker.x = ball.x;
+    taker.y = ball.y;
+    ball.owner = taker;
+    if (taker.team === this.humanTeam && !this.autopilot) this.controlled = taker;
+    this.freeKick = { team };
+    this.phase = PHASES.RESTART;
+    this.phaseT = 0;
+    this.log(foulLine(this.rng, tackler.name, fouled.name, this.teams[team].name));
+    this.onEvent('whistle');
+  }
+
+  // Deliver a corner to the spot the chosen routine targets.
+  deliverCorner() {
+    const { taker, routine } = this.pendingCorner;
+    this.pendingCorner = null;
+    if (!taker || this.ball.owner !== taker) return;
+    const dir = taker.team === 0 ? 1 : -1;
+    const gx = dir === 1 ? PITCH.x + PITCH.w : PITCH.x;
+    const { top, bottom } = goalMouthY();
+    const cy = PITCH.y + PITCH.h / 2;
+    let tx;
+    let ty;
+    if (routine === 'near') { tx = gx - dir * 130; ty = top + 30; }
+    else if (routine === 'short') { tx = taker.x + dir * 150; ty = taker.y < cy ? PITCH.y + 120 : PITCH.y + PITCH.h - 120; }
+    else { tx = gx - dir * 130; ty = bottom - 30; }
+    // Cross to the teammate nearest the target point.
+    const mates = this.players.filter((p) => p.team === taker.team && p !== taker && p.idx < 11);
+    mates.sort((a, b) => dist(a.x, a.y, tx, ty) - dist(b.x, b.y, tx, ty));
+    const target = mates[0];
+    if (target) {
+      passBall(this, taker, target);
+      this.ball.vz = 90; // a lofted cross, not a ground pass
+      this.onEvent('pass');
+    }
+  }
+
   // One fixed step of the match.
   step(dt, input) {
     if (this.phase === PHASES.PENALTIES) {
@@ -188,12 +314,13 @@ export class Match {
     }
     if (this.phase === PHASES.GOAL || this.phase === PHASES.RESTART) {
       this.phaseT += dt;
+      if (this.pendingCorner && this.phaseT > 0.6) this.deliverCorner();
       if (this.phaseT > (this.phase === PHASES.GOAL ? 2.6 : 0.9)) {
         if (this.phase === PHASES.GOAL) {
           // Golden goal: a goal in extra time ends the match at once.
           if (this.extraTime) { this.finish(1 - this.conceded); return; }
           this.kickoff(this.conceded);
-        } else this.phase = PHASES.PLAY;
+        } else { this.phase = PHASES.PLAY; this.freeKick = null; }
       }
       // Let the ball settle during celebrations.
       stepBall(this.ball, this.weather, dt);
@@ -207,16 +334,21 @@ export class Match {
     this.humanControl(input, dt);
     updateAI(this, dt);
 
-    // Dribbling and trapping.
+    // Dribbling and tackling.
     const ball = this.ball;
     if (ball.owner) {
       dribble(ball, ball.owner);
-      // Opponents try to win it back.
+      // Opponents try to win it back; a mistimed challenge is a foul.
       for (const foe of this.players) {
-        if (foe.team === ball.owner.team) continue;
+        if (foe.team === ball.owner.team || foe.idx >= 11) continue;
+        if (dist(foe.x, foe.y, ball.owner.x, ball.owner.y) > PLAYER_R * 2 + 8) continue;
+        if (this.rng() < 0.02 * dt * 2.4) {
+          this.commitFoul(ball.owner, foe);
+          break;
+        }
         if (tryTackle(ball, ball.owner, foe, this.rng, dt)) {
           if (this.time - (this.lastTackleLog || -99) > 4) {
-            this.log(`${foe.name} wins it back for ${this.teams[foe.team].name}.`);
+            this.log(tackleLine(this.rng, foe.name, this.teams[foe.team].name));
             this.lastTackleLog = this.time;
           }
           if (foe.team === this.humanTeam) this.controlled = foe;
@@ -226,7 +358,7 @@ export class Match {
     } else {
       stepBall(ball, this.weather, dt);
       const hit = bouncePosts(ball);
-      if (hit === 'post') { this.log('Off the woodwork!'); this.onEvent('post'); }
+      if (hit === 'post') { this.log(postLine(this.rng)); this.onEvent('post'); }
       // Goalkeeper save: a fast ball heading for the goal is parried when
       // the keeper gets a glove to it.
       const speed = Math.hypot(ball.vx, ball.vy);
@@ -249,7 +381,7 @@ export class Match {
               ball.loose = 0.5;
               ball.lastTouch = gk.team;
               this.stats[gk.team].saves = (this.stats[gk.team].saves || 0) + 1;
-              this.log(`Saved! ${gk.name} parries it away.`);
+              this.log(saveLine(this.rng, gk.name));
               this.onEvent('save');
               break;
             }
@@ -261,6 +393,7 @@ export class Match {
       let trapper = null;
       let trapD = 1e9;
       for (const p of this.players) {
+        if (p.idx >= 11) continue;
         if (ball.z > 26) break;
         const d = dist(ball.x, ball.y, p.x, p.y);
         if (d < PLAYER_R + BALL_R + 6 && d < trapD) { trapD = d; trapper = p; }
@@ -275,14 +408,19 @@ export class Match {
     if (scored >= 0) {
       const scorerTeam = scored;
       const scorer = ball.lastTouch === scorerTeam
-        ? this.players.find((p) => p.team === scorerTeam && p.idx >= 9) || this.nearestToBall(scorerTeam)
+        ? this.players.find((p) => p.team === scorerTeam && p.idx >= 9 && p.idx < 11) || this.nearestToBall(scorerTeam)
         : this.nearestToBall(scorerTeam);
+      const passer = ball.lastPasser && ball.lastPasser.team === scorerTeam && ball.lastPasser !== scorer ? ball.lastPasser : null;
       this.score[scorerTeam] += 1;
-      this.scorers[scorerTeam].push({ name: scorer ? scorer.name : 'Unknown', minute: this.minute() });
+      if (scorer) {
+        this.stat(scorer.name, scorerTeam, 'goals');
+        this.scorers[scorerTeam].push({ name: scorer.name, minute: this.minute(), assist: passer ? passer.name : null });
+      }
+      if (passer) this.stat(passer.name, scorerTeam, 'assists');
       this.conceded = 1 - scorerTeam;
       this.phase = PHASES.GOAL;
       this.phaseT = 0;
-      this.log(`GOAL! ${this.teams[scorerTeam].name} ${this.score[0]}-${this.score[1]} — ${scorer ? scorer.name : ''} (${this.minute()}')`);
+      this.log(goalLine(this.rng, scorer ? scorer.name : 'The striker', this.teams[scorerTeam].name, this.minute(), this.score));
       this.onEvent('goal');
       return;
     }
@@ -305,7 +443,7 @@ export class Match {
         this.phase = PHASES.HALF;
         this.phaseT = 0;
         this.time = 0;
-        this.log(`Half-time: ${this.teams[0].short} ${this.score[0]}-${this.score[1]} ${this.teams[1].short}.`);
+        this.log(halfTimeLine(this.rng, this));
         this.onEvent('whistle');
       } else if (!this.extraTime && this.half === 2) {
         this.endRegulation();
@@ -324,7 +462,7 @@ export class Match {
       const team = defending;
       ball.x = clamp(ball.x, PITCH.x + 30, PITCH.x + PITCH.w - 30);
       ball.y = outTop ? PITCH.y + 16 : PITCH.y + PITCH.h - 16;
-      taker = this.players.filter((p) => p.team === team).sort((a, b) => dist(a.x, a.y, ball.x, ball.y) - dist(b.x, b.y, ball.x, ball.y))[0];
+      taker = this.players.filter((p) => p.team === team && p.idx < 11).sort((a, b) => dist(a.x, a.y, ball.x, ball.y) - dist(b.x, b.y, ball.x, ball.y))[0];
       this.log(`Throw-in, ${this.teams[team].name}.`);
     } else if ((outLeft && attacking === 1) || (outRight && attacking === 0)) {
       // Attacker put it behind: goal kick.
@@ -334,13 +472,14 @@ export class Match {
       ball.y = PITCH.y + PITCH.h / 2;
       this.log(`Goal kick, ${this.teams[team].name}.`);
     } else {
-      // Defender put it behind: corner.
+      // Defender put it behind: corner, delivered by the chosen routine.
       const team = attacking;
       const cx = outLeft ? PITCH.x + 24 : PITCH.x + PITCH.w - 24;
       const cy = ball.y < PITCH.y + PITCH.h / 2 ? PITCH.y + 24 : PITCH.y + PITCH.h - 24;
       ball.x = cx; ball.y = cy;
-      taker = this.players.filter((p) => p.team === team && p.idx >= 5).sort((a, b) => dist(a.x, a.y, ball.x, ball.y) - dist(b.x, b.y, ball.x, ball.y))[0];
-      this.log(`Corner for ${this.teams[team].name}!`);
+      taker = this.players.filter((p) => p.team === team && p.idx >= 5 && p.idx < 11).sort((a, b) => dist(a.x, a.y, ball.x, ball.y) - dist(b.x, b.y, ball.x, ball.y))[0];
+      this.log(cornerLine(this.rng, this.teams[team].name, this.cornerRoutine));
+      this.pendingCorner = { routine: this.cornerRoutine, taker };
     }
     taker.x = ball.x;
     taker.y = ball.y;
@@ -377,8 +516,7 @@ export class Match {
   finish(winner) {
     this.winner = winner;
     this.phase = PHASES.FULL;
-    if (winner >= 0) this.log(`Full-time: ${this.teams[winner].name} win ${this.score[0]}-${this.score[1]}!`);
-    else this.log(`Full-time: honours even, ${this.score[0]}-${this.score[1]}.`);
+    this.log(fullTimeLine(this.rng, this));
     this.onEvent('fulltime');
   }
 
@@ -504,6 +642,7 @@ export class PenaltyShootout {
     this.state = 'flight';
     this.stateT = 0;
     m.stats[this.turn].shots += 1;
+    if (this.kicker) m.stat(this.kicker.name, this.turn, 'shots');
   }
 
   step(dt, input) {
@@ -562,13 +701,14 @@ export class PenaltyShootout {
         this.kicks.push({ team: this.turn, scored: this.outcome.scored });
         const kickerName = this.kicker.name;
         if (this.outcome.scored) {
+          m2.stat(this.kicker.name, this.turn, 'goals');
           m2.log(`Penalty SCORED — ${kickerName} (${this.turn === 0 ? m2.teams[0].short : m2.teams[1].short}).`);
           m2.onEvent('goal');
         } else if (this.outcome.saved) {
-          m2.log(`SAVED! ${this.keeper.name} denies ${kickerName}.`);
+          m2.log(saveLine(m2.rng, this.keeper.name));
           m2.onEvent('groan');
         } else {
-          m2.log(`OFF TARGET! ${kickerName} blazes it over.`);
+          m2.log(missLine(m2.rng, kickerName));
           m2.onEvent('groan');
         }
       }

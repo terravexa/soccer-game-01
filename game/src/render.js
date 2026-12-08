@@ -1,7 +1,7 @@
 // All canvas drawing: the pitch, players, ball, HUD, menus and effects.
 // The judge sees the game through screenshots, so every screen must read
 // at a glance: big scoreboard, clear kits, visible ball, marked pitch.
-import { VIEW_W, VIEW_H, PITCH, GOAL, TEAMS, SQUADS, WEATHERS, DIFFICULTIES, MENTALITIES, HALF_LENGTHS, TOURNAMENT_TEAMS } from './config.js';
+import { VIEW_W, VIEW_H, PITCH, GOAL, TEAMS, SQUADS, WEATHERS, DIFFICULTIES, MENTALITIES, HALF_LENGTHS, TOURNAMENT_TEAMS, CORNER_ROUTINES, overall } from './config.js';
 import { goalMouthY } from './physics.js';
 import { teamById } from './tournament.js';
 
@@ -126,6 +126,23 @@ export function drawPitch(ctx, game) {
       ctx.beginPath(); ctx.moveTo(rx, ry); ctx.lineTo(rx - 6, ry + 16); ctx.stroke();
     }
   }
+  // Snowfall: slow white flakes drifting down.
+  if (game.match && game.match.weather.id === 'snow') {
+    ctx.fillStyle = 'rgba(255,255,255,0.8)';
+    for (let i = 0; i < 90; i += 1) {
+      const sx = ((i * 173 + game.time * 24) % (VIEW_W + 20)) - 10;
+      const sy = ((i * 97 + game.time * 55) % (VIEW_H + 20)) - 10;
+      ctx.beginPath(); ctx.arc(sx, sy, 2, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  // Fog: a pale veil that thickens toward the far end.
+  if (game.match && game.match.weather.id === 'fog') {
+    const grad = ctx.createLinearGradient(PITCH.x, 0, PITCH.x + PITCH.w, 0);
+    grad.addColorStop(0, 'rgba(210,220,225,0.05)');
+    grad.addColorStop(1, 'rgba(210,220,225,0.34)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(PITCH.x, PITCH.y, PITCH.w, PITCH.h);
+  }
 }
 
 function drawPlayer(ctx, p, match, isControlled) {
@@ -212,6 +229,10 @@ export function drawScoreboard(ctx, match) {
   rr(ctx, x + 60, 74, w - 120, 5, 2); ctx.fill();
   ctx.fillStyle = match.teams[0].home;
   rr(ctx, x + 60, 74, (w - 120) * share, 5, 2); ctx.fill();
+  // Stadium and crowd, top-left corner.
+  text(ctx, `🏟 ${match.stadium} · ${match.attendance.toLocaleString('en-US')} fans`, 16, 30, 13, 'rgba(255,255,255,0.85)', 'left', 600);
+  // Fouls tally, top-right corner.
+  text(ctx, `Fouls  ${match.fouls[0]} – ${match.fouls[1]}`, VIEW_W - 16, 30, 13, 'rgba(255,255,255,0.85)', 'right', 600);
 }
 
 function drawEvents(ctx, match) {
@@ -267,6 +288,14 @@ export function drawMatch(ctx, game) {
     rr(ctx, x, VIEW_H - 54, w, 14, 7); ctx.fill();
     ctx.fillStyle = match.shotPower > 0.85 ? '#ff5a3c' : match.shotPower > 0.5 ? '#ffb13c' : '#7CFC66';
     rr(ctx, x, VIEW_H - 54, w * match.shotPower, 14, 7); ctx.fill();
+  }
+  // Free-kick / corner indicator.
+  if (match.phase === 'restart' && match.freeKick) {
+    text(ctx, `FREE KICK — ${match.teams[match.freeKick.team].name} · hold SPACE to shoot, X to pass`, VIEW_W / 2, 150, 16, '#ffe14d', 'center', 700);
+  }
+  if (match.phase === 'restart' && match.pendingCorner) {
+    const r = CORNER_ROUTINES.find((c) => c.id === match.pendingCorner.routine);
+    text(ctx, `CORNER — ${r ? r.name : ''} routine: the taker swings it in…`, VIEW_W / 2, 150, 16, '#ffe14d', 'center', 700);
   }
   // Controls hint.
   text(ctx, 'Move WASD/Arrows · Sprint Shift · Pass X · Shoot hold SPACE · Switch Tab · Pause P · Mute M', VIEW_W / 2, VIEW_H - 14, 12, 'rgba(255,255,255,0.75)', 'center', 500);
@@ -356,11 +385,11 @@ export function drawTitle(ctx, game) {
   ctx.fillStyle = 'rgba(4,12,6,0.55)';
   ctx.fillRect(0, 0, VIEW_W, VIEW_H);
   text(ctx, '⚽ POCKET STRIKERS LEAGUE', VIEW_W / 2, 190, 58, '#fff', 'center', 900);
-  text(ctx, 'Twelve clubs. One golden boot. Your boots, your call.', VIEW_W / 2, 250, 20, '#ffe14d', 'center', 600);
-  text(ctx, 'A complete arcade football game — exhibition, knockout tournament,', VIEW_W / 2, 300, 16, '#d8ecd9', 'center', 500);
-  text(ctx, 'penalty shootouts and shooting practice. Rain, wind, stamina, tactics.', VIEW_W / 2, 326, 16, '#d8ecd9', 'center', 500);
+  text(ctx, 'Twenty clubs. A career to build. One golden boot.', VIEW_W / 2, 250, 20, '#ffe14d', 'center', 600);
+  text(ctx, 'A complete arcade football game — career league, exhibition, knockout tournament,', VIEW_W / 2, 300, 16, '#d8ecd9', 'center', 500);
+  text(ctx, 'penalty shootouts and shooting practice. Snow, fog, rain, wind, stamina, tactics, transfers.', VIEW_W / 2, 326, 16, '#d8ecd9', 'center', 500);
   for (const b of game.buttons) drawButton(ctx, b, game.hover === b.id);
-  text(ctx, 'v1.0 · Original game built for the make.fun best-soccer-game bounty', VIEW_W / 2, VIEW_H - 24, 12, 'rgba(255,255,255,0.6)', 'center', 500);
+  text(ctx, 'v2.0 · Original game built for the make.fun best-soccer-game bounty', VIEW_W / 2, VIEW_H - 24, 12, 'rgba(255,255,255,0.6)', 'center', 500);
 }
 
 export function drawModeSelect(ctx, game) {
@@ -371,14 +400,14 @@ export function drawModeSelect(ctx, game) {
   ctx.fillRect(0, 0, VIEW_W, VIEW_H);
   text(ctx, 'CHOOSE YOUR MODE', VIEW_W / 2, 110, 44, '#fff', 'center', 900);
   for (const b of game.buttons) drawButton(ctx, b, game.hover === b.id);
-  text(ctx, 'Press 1–4 or click a mode. Esc goes back.', VIEW_W / 2, VIEW_H - 30, 13, '#cfe8d4', 'center', 500);
+  text(ctx, 'Press 1–5 or click a mode. Esc goes back.', VIEW_W / 2, VIEW_H - 30, 13, '#cfe8d4', 'center', 500);
 }
 
 export function drawTeamSelect(ctx, game) {
   ctx.fillStyle = '#0d2b12';
   ctx.fillRect(0, 0, VIEW_W, VIEW_H);
   text(ctx, 'PICK YOUR CLUB', VIEW_W / 2, 74, 42, '#fff', 'center', 900);
-  text(ctx, game.mode === 'tournament' ? 'Tournament — 8 clubs, single elimination. Pick one to lead.' : 'Pick the club you will lead onto the pitch.', VIEW_W / 2, 112, 16, '#ffe14d', 'center', 600);
+  text(ctx, game.mode === 'tournament' ? 'Tournament — 8 clubs, single elimination. Pick one to lead.' : game.mode === 'career' ? 'Career league — 20 clubs, 19 rounds. Pick one to manage for seasons to come.' : 'Pick the club you will lead onto the pitch.', VIEW_W / 2, 112, 16, '#ffe14d', 'center', 600);
   for (const b of game.buttons) {
     const team = TEAMS.find((t) => t.id === b.id);
     if (!team) { drawButton(ctx, b, game.hover === b.id); continue; }
@@ -387,11 +416,12 @@ export function drawTeamSelect(ctx, game) {
     ctx.strokeStyle = 'rgba(255,255,255,0.4)';
     ctx.lineWidth = 1.5;
     rr(ctx, b.x, b.y, b.w, b.h, 10); ctx.stroke();
-    text(ctx, team.name, b.x + 16, b.y + 22, 17, '#fff', 'left', 800);
-    text(ctx, `★ ${team.rating} · ${team.formation} · ${team.style}`, b.x + 16, b.y + 48, 12, 'rgba(255,255,255,0.85)', 'left', 500);
-    text(ctx, team.short, b.x + b.w - 16, b.y + 22, 17, '#ffe14d', 'right', 800);
+    text(ctx, team.name, b.x + 12, b.y + 18, 14, '#fff', 'left', 800);
+    text(ctx, `★ ${team.rating} · ${team.formation}`, b.x + 12, b.y + 42, 11, 'rgba(255,255,255,0.85)', 'left', 500);
+    text(ctx, team.short, b.x + b.w - 12, b.y + 18, 14, '#ffe14d', 'right', 800);
+    text(ctx, team.stadium, b.x + b.w - 12, b.y + 42, 10, 'rgba(255,255,255,0.7)', 'right', 500);
   }
-  text(ctx, 'Each club has its own 11 players with real pace, shooting, passing and stamina.', VIEW_W / 2, VIEW_H - 30, 13, '#cfe8d4', 'center', 500);
+  text(ctx, 'Each club has its own 16-player squad with real pace, shooting, passing, stamina and age.', VIEW_W / 2, VIEW_H - 30, 13, '#cfe8d4', 'center', 500);
 }
 
 export function drawOptions(ctx, game) {
@@ -402,14 +432,15 @@ export function drawOptions(ctx, game) {
   ctx.fillRect(0, 0, VIEW_W, VIEW_H);
   text(ctx, 'MATCH SETUP', VIEW_W / 2, 110, 44, '#fff', 'center', 900);
   const o = game.options;
-  panel(ctx, 340, 170, 600, 300);
+  panel(ctx, 340, 170, 600, 330);
   text(ctx, `Your club:  ${o.home.name}  (${o.home.formation})`, 370, 210, 18, '#fff', 'left', 700);
   text(ctx, `Opponent:  ${o.away.name}  (${o.away.formation})`, 370, 248, 18, '#fff', 'left', 700);
   text(ctx, `Difficulty:  ${DIFFICULTIES.find((d) => d.id === o.difficulty).name}`, 370, 286, 18, '#fff', 'left', 700);
   text(ctx, `Half length:  ${o.halfLength}s  (${HALF_LENGTHS.map((h) => `${h}s`).join(' / ')})`, 370, 324, 18, '#fff', 'left', 700);
   text(ctx, `Mentality:  ${MENTALITIES.find((m) => m.id === o.mentality).name}`, 370, 362, 18, '#fff', 'left', 700);
-  text(ctx, `Weather:  ${o.weather.name} ${o.weather.icon} — ${o.weather.label}`, 370, 400, 16, '#cfe8d4', 'left', 500);
-  text(ctx, 'Click a row to cycle it. The weather is drawn fresh every match.', 370, 440, 13, '#9fc3a8', 'left', 500);
+  text(ctx, `Corner routine:  ${CORNER_ROUTINES.find((c) => c.id === o.cornerRoutine).name}`, 370, 400, 18, '#fff', 'left', 700);
+  text(ctx, `Weather:  ${o.weather.name} ${o.weather.icon} — ${o.weather.label}`, 370, 430, 16, '#cfe8d4', 'left', 500);
+  text(ctx, 'Click a row to cycle it. The weather is drawn fresh every match.', 370, 470, 13, '#9fc3a8', 'left', 500);
   for (const b of game.buttons) drawButton(ctx, b, game.hover === b.id);
 }
 
@@ -457,19 +488,21 @@ export function drawResult(ctx, game) {
   const title = w === -1 ? 'FULL-TIME — DRAW' : w === m.humanTeam ? '🏆 VICTORY!' : 'FULL-TIME — DEFEAT';
   text(ctx, title, VIEW_W / 2, 130, 48, w === m.humanTeam ? '#ffe14d' : '#fff', 'center', 900);
   text(ctx, `${m.teams[0].name}  ${m.score[0]} – ${m.score[1]}  ${m.teams[1].name}`, VIEW_W / 2, 190, 28, '#fff', 'center', 700);
-  panel(ctx, 330, 230, 620, 250);
+  panel(ctx, 330, 230, 620, 270);
   text(ctx, 'GOALSCORERS', 360, 262, 14, '#ffe14d', 'left', 800);
   let y = 292;
   for (let t = 0; t < 2; t += 1) {
     for (const g of m.scorers[t]) {
-      text(ctx, `${g.minute}'  ${g.name}  (${m.teams[t].short})`, 360, y, 16, '#fff', 'left', 600);
+      text(ctx, `${g.minute}'  ${g.name}${g.assist ? `  (assist ${g.assist})` : ''}  (${m.teams[t].short})`, 360, y, 16, '#fff', 'left', 600);
       y += 26;
     }
   }
   if (m.scorers[0].length + m.scorers[1].length === 0) text(ctx, 'No goals — a goalless stalemate.', 360, y, 16, '#cfe8d4', 'left', 500);
   text(ctx, `Shots  ${m.stats[0].shots} – ${m.stats[1].shots}      Passes  ${m.stats[0].passes} – ${m.stats[1].passes}`, 360, 420, 16, '#fff', 'left', 600);
   const poss0 = m.stats[0].poss + m.stats[1].poss > 0 ? Math.round((m.stats[0].poss / (m.stats[0].poss + m.stats[1].poss)) * 100) : 50;
-  text(ctx, `Possession  ${poss0}% – ${100 - poss0}%`, 360, 450, 16, '#fff', 'left', 600);
+  text(ctx, `Possession  ${poss0}% – ${100 - poss0}%      Fouls  ${m.fouls[0]} – ${m.fouls[1]}      Subs  ${m.subsUsed}/3`, 360, 450, 16, '#fff', 'left', 600);
+  const motm = m.manOfTheMatch();
+  if (motm) text(ctx, `⭐ Man of the match: ${motm.name} — ${motm.goals} goal${motm.goals === 1 ? '' : 's'}, ${motm.assists} assist${motm.assists === 1 ? '' : 's'}`, 360, 478, 15, '#ffe14d', 'left', 700);
   for (const b of game.buttons) drawButton(ctx, b, game.hover === b.id);
 }
 
@@ -493,8 +526,8 @@ export function drawRecords(ctx, game) {
 export function drawHelp(ctx, game) {
   ctx.fillStyle = '#0d2b12';
   ctx.fillRect(0, 0, VIEW_W, VIEW_H);
-  text(ctx, 'HOW TO PLAY', VIEW_W / 2, 90, 40, '#fff', 'center', 900);
-  panel(ctx, 240, 140, 800, 480);
+  text(ctx, 'HOW TO PLAY', VIEW_W / 2, 70, 40, '#fff', 'center', 900);
+  panel(ctx, 240, 120, 800, 540);
   const lines = [
     ['Move', 'WASD or Arrow keys — your controlled player has a yellow ring.'],
     ['Sprint', 'Hold Shift — drains stamina (the green bar). Rest to recover it.'],
@@ -503,13 +536,17 @@ export function drawHelp(ctx, game) {
     ['Switch', 'Tab, or the game auto-switches to the player nearest the ball.'],
     ['Tackle', 'Run into the ball carrier — pace and stamina decide the duel.'],
     ['Penalties', 'Aim with the mouse or arrows, hold SPACE for power. As keeper, pick a side with ← →.'],
-    ['Weather', 'Rain makes the ball slide, wind pushes long balls off line.'],
+    ['Weather', 'Rain slides, snow slows, wind drifts long balls, fog hides the far end.'],
+    ['Fouls', 'A late tackle is a foul — free kick from the spot. SPACE shoots, X passes.'],
+    ['Corners', 'Pick a routine in Match Setup: near post, far post or short.'],
+    ['Subs', 'Pause with P, then 1–5 brings on a sub for your most tired player (3 per match).'],
+    ['Career', 'Manage a club through 19-round seasons: prize money, player growth, transfers.'],
     ['Stamina', 'Tired players run slower and shoot weaker — manage the sprint.'],
     ['Pause', 'P pauses the match. M toggles sound.'],
   ];
   lines.forEach(([k, v], i) => {
-    text(ctx, k, 270, 180 + i * 42, 17, '#ffe14d', 'left', 800);
-    text(ctx, v, 420, 180 + i * 42, 15, '#fff', 'left', 500);
+    text(ctx, k, 270, 160 + i * 36, 16, '#ffe14d', 'left', 800);
+    text(ctx, v, 420, 160 + i * 36, 14, '#fff', 'left', 500);
   });
   for (const b of game.buttons) drawButton(ctx, b, game.hover === b.id);
 }
@@ -517,7 +554,126 @@ export function drawHelp(ctx, game) {
 export function drawPaused(ctx, game) {
   ctx.fillStyle = 'rgba(0,0,0,0.55)';
   ctx.fillRect(0, 0, VIEW_W, VIEW_H);
-  text(ctx, '⏸ PAUSED', VIEW_W / 2, 340, 52, '#fff', 'center', 900);
-  text(ctx, 'P to resume · M to toggle sound · Esc to quit to the menu', VIEW_W / 2, 400, 17, '#ffe14d', 'center', 600);
+  text(ctx, '⏸ PAUSED', VIEW_W / 2, 200, 52, '#fff', 'center', 900);
+  text(ctx, 'P to resume · M to toggle sound · Esc to quit to the menu', VIEW_W / 2, 250, 17, '#ffe14d', 'center', 600);
+  // Substitutions: press 1–5 to bring on a bench player for the most
+  // tired starter (3 subs per match).
+  const m = game.match;
+  if (m) {
+    panel(ctx, 340, 300, 600, 260);
+    text(ctx, `🔁 SUBSTITUTIONS — ${m.subsUsed} of 3 used`, 370, 332, 16, '#ffe14d', 'left', 800);
+    const bench = m.benchPlayers(m.humanTeam);
+    if (bench.length === 0) {
+      text(ctx, 'No substitutes on the bench.', 370, 370, 15, '#cfe8d4', 'left', 500);
+    } else {
+      bench.forEach((p, i) => {
+        const tired = m.players.filter((q) => q.team === m.humanTeam && q.idx >= 1 && q.idx < 11)
+          .slice().sort((a, b) => a.stamina - b.stamina)[0];
+        text(ctx, `${i + 1}. ${p.name} (${p.pos}, ${p.age}) — OVR ${overall(p)}`, 370, 368 + i * 32, 15, m.subsUsed >= 3 ? '#8aa08e' : '#fff', 'left', 600);
+        text(ctx, m.subsUsed >= 3 ? 'subs used up' : `for ${tired ? tired.name : '—'} (${tired ? Math.round(tired.stamina) : 0}% stamina)`, 700, 368 + i * 32, 13, '#cfe8d4', 'left', 500);
+      });
+    }
+    text(ctx, 'Press 1–5 while paused to make a substitution.', 370, 530, 13, '#9fc3a8', 'left', 500);
+  }
+  for (const b of game.buttons) drawButton(ctx, b, game.hover === b.id);
+}
+
+// ---- career mode screens ----
+export function drawCareer(ctx, game) {
+  const c = game.career;
+  ctx.fillStyle = '#0d2b12';
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  const club = c.club();
+  text(ctx, `💼 CAREER — ${club.name.toUpperCase()}`, VIEW_W / 2, 56, 36, '#fff', 'center', 900);
+  text(ctx, `Season ${c.season} · Round ${Math.min(c.round + 1, 19)}/19 · ${club.stadium} · Funds £${c.funds.toLocaleString('en-US')}k`, VIEW_W / 2, 92, 15, '#ffe14d', 'center', 600);
+  // League table, left.
+  panel(ctx, 40, 120, 560, 470);
+  text(ctx, '🏆 LEAGUE TABLE', 64, 150, 16, '#ffe14d', 'left', 800);
+  const cols = [[430, 'P'], [460, 'W'], [490, 'D'], [520, 'L'], [552, 'GD'], [588, 'Pts']];
+  for (const [cx, label] of cols) text(ctx, label, cx, 150, 12, '#9fc3a8', 'right', 700);
+  const table = c.standings();
+  table.slice(0, 10).forEach((row, i) => {
+    const y = 182 + i * 30;
+    const you = row.id === c.clubId;
+    const t = teamById(row.id);
+    if (you) { ctx.fillStyle = 'rgba(255,225,77,0.18)'; rr(ctx, 52, y - 14, 536, 26, 6); ctx.fill(); }
+    text(ctx, `${i + 1}.`, 64, y, 15, you ? '#ffe14d' : '#fff', 'left', 800);
+    text(ctx, t.name + (you ? '  ★ YOU' : ''), 96, y, 15, you ? '#ffe14d' : '#fff', 'left', 600);
+    const vals = [row.p, row.w, row.d, row.l, row.gf - row.ga, row.pts];
+    vals.forEach((v, k) => text(ctx, String(v), cols[k][0], y, 14, you ? '#ffe14d' : '#d8ecd9', 'right', 600));
+  });
+  // Next fixture + latest news, under the table.
+  const fx = c.currentFixture();
+  text(ctx, 'NEXT FIXTURE', 64, 510, 14, '#ffe14d', 'left', 800);
+  if (fx) {
+    const h = teamById(fx.home);
+    const a = teamById(fx.away);
+    text(ctx, `Round ${c.round + 1}: ${h.name} vs ${a.name}${fx.home === c.clubId ? '  (HOME)' : '  (AWAY)'}`, 64, 540, 16, '#fff', 'left', 700);
+  } else {
+    text(ctx, 'Season complete — see the final table.', 64, 540, 16, '#fff', 'left', 700);
+  }
+  const news = c.history[0] || 'A new season, a blank page.';
+  text(ctx, news, 64, 570, 13, '#cfe8d4', 'left', 500);
+  // Squad, right.
+  panel(ctx, 640, 120, 600, 470);
+  text(ctx, '👥 YOUR SQUAD — development after every match', 664, 150, 16, '#ffe14d', 'left', 800);
+  c.squad.forEach((p, i) => {
+    const y = 176 + i * 21;
+    const sc = c.scorers[p.name];
+    text(ctx, `${p.number}. ${p.name}`, 664, y, 12, '#fff', 'left', 600);
+    text(ctx, `${p.pos} · ${p.age}y · OVR ${overall(p)}${sc ? ` · ⚽ ${sc.goals}` : ''}${(p.xp || 0) >= 70 ? ' · ▲ close to improving' : ''}`, 980, y, 11, '#cfe8d4', 'left', 500);
+  });
+  for (const b of game.buttons) drawButton(ctx, b, game.hover === b.id);
+}
+
+export function drawTransfers(ctx, game) {
+  const c = game.career;
+  ctx.fillStyle = '#0d2b12';
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  text(ctx, '🔄 TRANSFER WINDOW', VIEW_W / 2, 56, 36, '#fff', 'center', 900);
+  text(ctx, `Season ${c.season} done · Funds £${c.funds.toLocaleString('en-US')}k · Squad ${c.squad.length}/20 — click a player to buy or sell`, VIEW_W / 2, 92, 15, '#ffe14d', 'center', 600);
+  // Market, left.
+  panel(ctx, 40, 120, 600, 420);
+  text(ctx, '🛒 ON THE MARKET', 64, 150, 16, '#ffe14d', 'left', 800);
+  c.market.forEach((p, i) => {
+    const y = 186 + i * 44;
+    const afford = c.funds >= p.price;
+    text(ctx, `${p.name}`, 64, y, 15, afford ? '#fff' : '#8aa08e', 'left', 700);
+    text(ctx, `${p.pos} · ${p.age}y · OVR ${overall(p)} · ${teamById(p.club).short}`, 64, y + 20, 12, '#cfe8d4', 'left', 500);
+    text(ctx, `£${p.price}k`, 560, y + 10, 15, afford ? '#7CFC66' : '#ff9a3c', 'right', 800);
+  });
+  if (c.market.length === 0) text(ctx, 'The market is empty — every target is signed.', 64, 200, 15, '#cfe8d4', 'left', 500);
+  // Your squad, right.
+  panel(ctx, 680, 120, 560, 560);
+  text(ctx, '👥 YOUR SQUAD — click to sell (80% of value)', 704, 150, 16, '#ffe14d', 'left', 800);
+  c.squad.forEach((p, i) => {
+    const y = 182 + i * 25;
+    text(ctx, `${p.number}. ${p.name}`, 704, y, 13, '#fff', 'left', 600);
+    text(ctx, `${p.pos} · ${p.age}y · OVR ${overall(p)}`, 980, y, 12, '#cfe8d4', 'left', 500);
+    text(ctx, `£${Math.round(((overall(p) - 52) * 150 * (p.age <= 21 ? 1.5 : p.age <= 26 ? 1.2 : p.age <= 30 ? 1.0 : 0.6)) * 0.8)}k`, 1200, y, 12, '#7CFC66', 'right', 700);
+  });
+  text(ctx, 'Selling keeps at least 14 players in the squad.', 64, 570, 13, '#9fc3a8', 'left', 500);
+  for (const b of game.buttons) drawButton(ctx, b, game.hover === b.id);
+}
+
+export function drawSeasonEnd(ctx, game) {
+  const c = game.career;
+  const a = c.awards;
+  ctx.fillStyle = '#0d2b12';
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  text(ctx, `🏆 SEASON ${c.season} — FINAL TABLE`, VIEW_W / 2, 70, 38, '#fff', 'center', 900);
+  panel(ctx, 330, 130, 620, 400);
+  text(ctx, a && a.champion === c.clubId ? '🏆 CHAMPIONS! The trophy is yours!' : `Champions: ${a ? a.championName : '—'}`, 360, 180, 22, '#ffe14d', 'left', 800);
+  text(ctx, `Your finish: ${a ? a.position : '—'}${a && a.position === 1 ? 'st' : a && a.position === 2 ? 'nd' : a && a.position === 3 ? 'rd' : 'th'} of 20`, 360, 224, 18, '#fff', 'left', 700);
+  text(ctx, `Prize money: £${a ? a.prize.toLocaleString('en-US') : 0}k  ·  Funds now £${c.funds.toLocaleString('en-US')}k`, 360, 258, 18, '#fff', 'left', 700);
+  if (a && a.goldenBoot) {
+    text(ctx, `🥇 Golden Boot: ${a.goldenBoot.name} (${teamById(a.goldenBoot.club).short}) — ${a.goldenBoot.goals} goals`, 360, 292, 18, '#fff', 'left', 700);
+  }
+  text(ctx, 'TOP 5', 360, 340, 14, '#ffe14d', 'left', 800);
+  c.standings().slice(0, 5).forEach((row, i) => {
+    const t = teamById(row.id);
+    text(ctx, `${i + 1}. ${t.name} — ${row.pts} pts (${row.w}W ${row.d}D ${row.l}L, ${row.gf}-${row.ga})`, 360, 370 + i * 26, 15, row.id === c.clubId ? '#ffe14d' : '#fff', 'left', 600);
+  });
+  text(ctx, 'The transfer window is open — strengthen the squad, then start the next season.', 360, 500, 13, '#9fc3a8', 'left', 500);
   for (const b of game.buttons) drawButton(ctx, b, game.hover === b.id);
 }

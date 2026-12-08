@@ -24,6 +24,7 @@ export function shootBall(match, shooter, power, aimY, rng) {
   ball.loose = 0.4;
   ball.lastTouch = shooter.team;
   match.stats[shooter.team].shots += 1;
+  match.stat(shooter.name, shooter.team, 'shots');
   return { speed, targetY: ty };
 }
 
@@ -39,8 +40,9 @@ export function passBall(match, passer, target, power) {
   ball.vz = 0;
   ball.loose = 0.25;
   ball.lastTouch = passer.team;
-  ball.intended = target;
+  ball.lastPasser = passer;
   match.stats[passer.team].passes += 1;
+  match.stat(passer.name, passer.team, 'passes');
   return true;
 }
 
@@ -50,7 +52,7 @@ export function bestPassTarget(match, passer) {
   let best = null;
   let bestScore = -1e9;
   for (const mate of match.players) {
-    if (mate.team !== passer.team || mate === passer) continue;
+    if (mate.team !== passer.team || mate === passer || mate.idx >= 11) continue;
     const forward = (mate.x - passer.x) * dir;
     const d = dist(passer.x, passer.y, mate.x, mate.y);
     if (d < 30 || d > 560) continue;
@@ -141,7 +143,7 @@ function aiOutfield(match, p, dt) {
   if (!carrier) {
     // Loose ball: the closest two of my team chase it.
     const d = dist(p.x, p.y, ball.x, ball.y);
-    const mates = match.players.filter((q) => q.team === p.team && q.idx !== 0);
+    const mates = match.players.filter((q) => q.team === p.team && q.idx !== 0 && q.idx < 11);
     const sorted = mates.slice().sort((a, b) => dist(a.x, a.y, ball.x, ball.y) - dist(b.x, b.y, ball.x, ball.y));
     if (sorted[0] === p || sorted[1] === p) {
       match.movePlayer(p, ball.x, ball.y, dt, d > 160);
@@ -154,7 +156,7 @@ function aiOutfield(match, p, dt) {
 
   // Opponent has it: nearest presses, the rest hold shape.
   const d = dist(p.x, p.y, carrier.x, carrier.y);
-  const mates = match.players.filter((q) => q.team === p.team && q.idx !== 0);
+  const mates = match.players.filter((q) => q.team === p.team && q.idx !== 0 && q.idx < 11);
   const sorted = mates.slice().sort((a, b) => dist(a.x, a.y, carrier.x, carrier.y) - dist(b.x, b.y, carrier.x, carrier.y));
   if (sorted[0] === p || (sorted[1] === p && d < 260)) {
     match.movePlayer(p, carrier.x, carrier.y, dt, true);
@@ -171,6 +173,7 @@ function aiOutfield(match, p, dt) {
 // player is skipped unless the match runs on autopilot (screenshots).
 export function updateAI(match, dt) {
   for (const p of match.players) {
+    if (p.idx >= 11) continue; // the bench watches from the touchline
     if (p === match.controlled && !match.autopilot) continue;
     if (p.idx === 0) {
       const spot = goalkeeperSpot(match, p);

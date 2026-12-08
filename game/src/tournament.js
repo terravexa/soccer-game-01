@@ -8,7 +8,7 @@ export function teamById(id) {
   return TEAMS.find((t) => t.id === id);
 }
 
-function simScore(a, b, rng) {
+export function simScore(a, b, rng) {
   // Poisson-ish goals from ratings, with a home-ish edge for the better side.
   const la = Math.max(0.2, (a.rating - 68) / 14);
   const lb = Math.max(0.2, (b.rating - 68) / 14);

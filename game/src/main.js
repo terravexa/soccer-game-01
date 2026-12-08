@@ -1,14 +1,16 @@
-// Pocket Strikers League — bootstrap, screens, game loop and shot mode.
+// Pocket Strikers League v2 — bootstrap, screens, game loop and shot mode.
 // Screens: title → modes → teams → options → match → result, plus the
-// tournament bracket, records, help and penalty practice.
-import { VIEW_W, VIEW_H, TEAMS, WEATHERS, DIFFICULTIES, MENTALITIES, HALF_LENGTHS } from './config.js';
+// tournament bracket, records, help, penalty practice and the career
+// league (hub, transfers, season-end).
+import { VIEW_W, VIEW_H, TEAMS, WEATHERS, DIFFICULTIES, MENTALITIES, HALF_LENGTHS, CORNER_ROUTINES, TOURNAMENT_TEAMS } from './config.js';
 import { makeRng, pick } from './random.js';
 import { Input } from './input.js';
 import { SoundBank } from './audio.js';
 import { Match, PHASES } from './match.js';
 import { Tournament, teamById } from './tournament.js';
-import { Records } from './storage.js';
-import { makeCrowd, drawMatch, drawTitle, drawModeSelect, drawTeamSelect, drawOptions, drawBracket, drawResult, drawRecords, drawHelp, drawPaused } from './render.js';
+import { Career } from './career.js';
+import { Records, CareerStore } from './storage.js';
+import { makeCrowd, drawMatch, drawTitle, drawModeSelect, drawTeamSelect, drawOptions, drawBracket, drawResult, drawRecords, drawHelp, drawPaused, drawCareer, drawTransfers, drawSeasonEnd } from './render.js';
 import { stageShot } from './shots.js';
 
 const canvas = document.getElementById('game');
@@ -19,14 +21,16 @@ if (!Records.settings().sound) sounds.enabled = false;
 
 const game = {
   screen: 'title',
-  mode: null, // exhibition | tournament | penalties | training
+  mode: null, // exhibition | career | tournament | penalties | training
   match: null,
   tournament: null,
+  career: null,
   options: {
     home: TEAMS[0], away: TEAMS[1],
     difficulty: Records.settings().difficulty || 'pro',
     halfLength: Records.settings().halfLength || 90,
     mentality: 'balanced',
+    cornerRoutine: 'far',
     weather: WEATHERS[0],
   },
   buttons: [],
@@ -59,7 +63,7 @@ function buildButtons() {
   switch (game.screen) {
     case 'title':
       game.buttons = [
-        btn('play', VIEW_W / 2 - 210, 400, 420, 54, '▶  PLAY', 'Exhibition, tournament, penalties, practice'),
+        btn('play', VIEW_W / 2 - 210, 400, 420, 54, '▶  PLAY', 'Exhibition, career, tournament, penalties, practice'),
         btn('records', VIEW_W / 2 - 210, 470, 420, 54, '📜  CLUB RECORDS', 'Champions, results and hall of fame'),
         btn('help', VIEW_W / 2 - 210, 540, 420, 54, '❓  HOW TO PLAY', 'Controls, stamina, weather and tactics'),
       ];
@@ -67,19 +71,29 @@ function buildButtons() {
     case 'modes':
       game.buttons = [
         btn('exhibition', VIEW_W / 2 - 260, 180, 520, 64, '⚽  EXHIBITION', 'One match, your club against a rival'),
-        btn('tournament', VIEW_W / 2 - 260, 260, 520, 64, '🏆  TOURNAMENT', '8 clubs, single elimination — lift the trophy'),
-        btn('penalties', VIEW_W / 2 - 260, 340, 520, 64, '🎯  PENALTY SHOOTOUT', 'Best of five from the spot'),
-        btn('training', VIEW_W / 2 - 260, 420, 520, 64, '🥅  PENALTY PRACTICE', 'Five kicks against the keeper — beat your best'),
-        btn('back', VIEW_W / 2 - 260, 520, 520, 52, '←  BACK', ''),
+        btn('career', VIEW_W / 2 - 260, 260, 520, 64, '💼  CAREER', 'Manage a club through 19-round league seasons'),
+        btn('tournament', VIEW_W / 2 - 260, 340, 520, 64, '🏆  TOURNAMENT', '8 clubs, single elimination — lift the trophy'),
+        btn('penalties', VIEW_W / 2 - 260, 420, 520, 64, '🎯  PENALTY SHOOTOUT', 'Best of five from the spot'),
+        btn('training', VIEW_W / 2 - 260, 500, 520, 64, '🥅  PENALTY PRACTICE', 'Five kicks against the keeper — beat your best'),
+        btn('back', VIEW_W / 2 - 260, 580, 520, 52, '←  BACK', ''),
       ];
       break;
     case 'teams': {
       const list = game.mode === 'tournament' ? TOURNAMENT_TEAMS.map((id) => TEAMS.find((t) => t.id === id)) : TEAMS;
-      game.buttons = list.map((t, i) => {
-        const col = i % 2;
-        const row = Math.floor(i / 2);
-        return btn(t.id, 90 + col * 560, 150 + row * 92, 530, 76, t.name, '');
-      });
+      if (list.length > 8) {
+        // Twenty clubs: a 4-column grid.
+        game.buttons = list.map((t, i) => {
+          const col = i % 4;
+          const row = Math.floor(i / 4);
+          return btn(t.id, 40 + col * 310, 150 + row * 76, 280, 64, t.name, '');
+        });
+      } else {
+        game.buttons = list.map((t, i) => {
+          const col = i % 2;
+          const row = Math.floor(i / 2);
+          return btn(t.id, 90 + col * 560, 150 + row * 92, 530, 76, t.name, '');
+        });
+      }
       game.buttons.push(btn('back', VIEW_W / 2 - 130, VIEW_H - 90, 260, 48, '←  BACK', ''));
       break;
     }
@@ -89,14 +103,43 @@ function buildButtons() {
         btn('cycle-difficulty', 340, 266, 600, 40, '', ''),
         btn('cycle-half', 340, 304, 600, 40, '', ''),
         btn('cycle-mentality', 340, 342, 600, 40, '', ''),
-        btn('kickoff', VIEW_W / 2 - 210, 500, 420, 56, '⚽  KICK OFF', `${o.home.name} vs ${o.away.name}`),
-        btn('back', VIEW_W / 2 - 210, 570, 420, 48, '←  BACK', ''),
+        btn('cycle-corner', 340, 380, 600, 40, '', ''),
+        btn('kickoff', VIEW_W / 2 - 210, 520, 420, 56, '⚽  KICK OFF', `${o.home.name} vs ${o.away.name}`),
+        btn('back', VIEW_W / 2 - 210, 590, 420, 48, '←  BACK', ''),
       ];
       break;
     case 'bracket':
       game.buttons = game.tournament && game.tournament.champion
         ? [btn('menu', VIEW_W / 2 - 160, 520, 320, 54, '🏠  MAIN MENU', '')]
         : [btn('play-tie', VIEW_W / 2 - 210, 640, 420, 56, '⚽  PLAY NEXT TIE', ''), btn('menu', VIEW_W / 2 - 210, 706, 420, 48, '🏠  MAIN MENU', '')];
+      break;
+    case 'career': {
+      const c = game.career;
+      const buttons = [];
+      if (c && c.phase === 'season' && c.currentFixture()) {
+        buttons.push(btn('play-fixture', 340, 640, 280, 54, '⚽  PLAY FIXTURE', ''));
+        buttons.push(btn('sim-fixture', 660, 640, 280, 54, '⏩  SIMULATE', ''));
+      }
+      buttons.push(btn('menu', VIEW_W / 2 - 130, 720, 260, 46, '←  BACK', ''));
+      game.buttons = buttons;
+      break;
+    }
+    case 'transfers': {
+      const c = game.career;
+      const buttons = [];
+      if (c) {
+        c.market.forEach((p, i) => buttons.push(btn(`buy-${i}`, 40, 176 + i * 44, 600, 40, '', '')));
+        c.squad.forEach((p, i) => buttons.push(btn(`sell-${i}`, 680, 170 + i * 25, 560, 24, '', '')));
+      }
+      buttons.push(btn('start-season', VIEW_W / 2 - 210, 730, 420, 52, '▶  START NEXT SEASON', ''));
+      game.buttons = buttons;
+      break;
+    }
+    case 'season-end':
+      game.buttons = [
+        btn('to-transfers', VIEW_W / 2 - 210, 600, 420, 56, '🔄  TRANSFER WINDOW', 'Buy and sell, then start the next season'),
+        btn('menu', VIEW_W / 2 - 210, 670, 420, 48, '🏠  MAIN MENU', ''),
+      ];
       break;
     case 'result':
       game.buttons = [
@@ -108,7 +151,7 @@ function buildButtons() {
       game.buttons = [btn('menu', VIEW_W / 2 - 160, 690, 320, 52, '←  BACK', '')];
       break;
     case 'help':
-      game.buttons = [btn('menu', VIEW_W / 2 - 160, 660, 320, 52, '←  BACK', '')];
+      game.buttons = [btn('menu', VIEW_W / 2 - 160, 690, 320, 52, '←  BACK', '')];
       break;
     default:
       game.buttons = [];
@@ -128,20 +171,28 @@ function randomOpponent(homeId) {
   return t;
 }
 
+function matchOpts(extra) {
+  const o = game.options;
+  return {
+    halfLength: o.halfLength,
+    difficulty: DIFFICULTIES.find((d) => d.id === o.difficulty),
+    weather: o.weather,
+    cornerRoutine: o.cornerRoutine,
+    onEvent: onMatchEvent,
+    ...extra,
+  };
+}
+
 function startExhibition() {
   const o = game.options;
   o.weather = pick(makeRng((Math.random() * 1e9) | 0), WEATHERS);
-  game.match = new Match({
+  game.match = new Match(matchOpts({
     home: o.home, away: o.away,
-    halfLength: o.halfLength,
-    difficulty: DIFFICULTIES.find((d) => d.id === o.difficulty),
     mentalityHome: MENTALITIES.find((m) => m.id === o.mentality),
     mentalityAway: pick(makeRng((Math.random() * 1e9) | 0), MENTALITIES),
-    weather: o.weather,
     humanTeam: 0,
     knockout: false,
-    onEvent: onMatchEvent,
-  });
+  }));
   game.training = null;
   go('match');
   sounds.startCrowd();
@@ -151,17 +202,14 @@ function startExhibition() {
 function startShootoutMatch(kind) {
   const o = game.options;
   o.weather = pick(makeRng((Math.random() * 1e9) | 0), WEATHERS);
-  game.match = new Match({
+  game.match = new Match(matchOpts({
     home: o.home, away: o.away,
     halfLength: 60,
-    difficulty: DIFFICULTIES.find((d) => d.id === o.difficulty),
     mentalityHome: MENTALITIES.find((m) => m.id === 'balanced'),
     mentalityAway: MENTALITIES.find((m) => m.id === 'balanced'),
-    weather: o.weather,
     humanTeam: 0,
     knockout: true,
-    onEvent: onMatchEvent,
-  });
+  }));
   game.training = kind === 'training' ? { scored: 0, taken: 0 } : null;
   game.match.startShootout();
   go('match');
@@ -179,21 +227,43 @@ function startTournamentTie() {
   game.options.home = humanHome ? home : away;
   game.options.away = humanHome ? away : home;
   game.options.weather = pick(makeRng((Math.random() * 1e9) | 0), WEATHERS);
-  game.match = new Match({
+  game.match = new Match(matchOpts({
     home, away,
-    halfLength: game.options.halfLength,
-    difficulty: DIFFICULTIES.find((d) => d.id === game.options.difficulty),
     mentalityHome: MENTALITIES.find((m) => m.id === game.options.mentality),
     mentalityAway: pick(makeRng((Math.random() * 1e9) | 0), MENTALITIES),
-    weather: game.options.weather,
     humanTeam: humanHome ? 0 : 1,
     knockout: true,
-    onEvent: onMatchEvent,
-  });
+  }));
   game.training = null;
   go('match');
   sounds.startCrowd();
   setStatus(`Tournament ${t.roundNames[t.round]}: ${home.name} versus ${away.name}.`);
+}
+
+function startCareerFixture() {
+  const c = game.career;
+  const fx = c && c.currentFixture();
+  if (!fx) return;
+  const home = teamById(fx.home);
+  const away = teamById(fx.away);
+  const humanHome = fx.home === c.clubId;
+  game.options.home = humanHome ? home : away;
+  game.options.away = humanHome ? away : home;
+  game.options.weather = pick(makeRng((Math.random() * 1e9) | 0), WEATHERS);
+  const squads = {};
+  squads[c.clubId] = c.squad;
+  game.match = new Match(matchOpts({
+    home, away,
+    mentalityHome: MENTALITIES.find((m) => m.id === game.options.mentality),
+    mentalityAway: pick(makeRng((Math.random() * 1e9) | 0), MENTALITIES),
+    humanTeam: humanHome ? 0 : 1,
+    knockout: false,
+    squads,
+  }));
+  game.training = null;
+  go('match');
+  sounds.startCrowd();
+  setStatus(`Career round ${c.round + 1}: ${home.name} versus ${away.name}.`);
 }
 
 function confetti(x, y, n) {
@@ -248,8 +318,20 @@ function finishMatch() {
       game.training.taken = m.shootout.kicks.filter((k) => k.team === 0).length;
     }
   }
-  const label = game.mode === 'tournament' ? 'Tournament' : game.mode === 'penalties' ? 'Shootout' : 'Exhibition';
+  const label = game.mode === 'tournament' ? 'Tournament' : game.mode === 'penalties' ? 'Shootout' : game.mode === 'career' ? 'Career' : 'Exhibition';
   Records.addResult(label, m.teams[0].name, m.teams[1].name, `${m.score[0]}-${m.score[1]}`, m.winner === m.humanTeam ? 'You won' : m.winner === -1 ? 'Draw' : 'You lost');
+  if (game.mode === 'career' && game.career) {
+    const c = game.career;
+    const fx = c.currentFixture();
+    if (fx) {
+      c.applyMatchResult(fx, m.score, m.pstats);
+      c.simulateRound();
+      CareerStore.save(c);
+    }
+    if (c.phase === 'season-end') go('season-end');
+    else go('career');
+    return;
+  }
   if (game.mode === 'tournament' && game.tournament) {
     const t = game.tournament;
     const tie = t.currentTie();
@@ -293,6 +375,7 @@ function clickButton(id) {
       else if (game.screen === 'options') go('teams');
       break;
     case 'exhibition': game.mode = 'exhibition'; go('teams'); break;
+    case 'career': game.mode = 'career'; go('teams'); break;
     case 'tournament': game.mode = 'tournament'; go('teams'); break;
     case 'penalties': game.mode = 'penalties'; go('teams'); break;
     case 'training': game.mode = 'training'; go('teams'); break;
@@ -317,14 +400,54 @@ function clickButton(id) {
       buildButtons();
       break;
     }
+    case 'cycle-corner': {
+      const i = CORNER_ROUTINES.findIndex((c) => c.id === o.cornerRoutine);
+      o.cornerRoutine = CORNER_ROUTINES[(i + 1) % CORNER_ROUTINES.length].id;
+      buildButtons();
+      break;
+    }
     case 'kickoff': startExhibition(); break;
     case 'play-tie': startTournamentTie(); break;
+    case 'play-fixture': startCareerFixture(); break;
+    case 'sim-fixture': {
+      const c = game.career;
+      if (c) {
+        c.simulatePlayerMatch();
+        CareerStore.save(c);
+        if (c.phase === 'season-end') go('season-end');
+        else go('career');
+      }
+      break;
+    }
+    case 'to-transfers': go('transfers'); break;
+    case 'start-season': {
+      const c = game.career;
+      if (c) {
+        c.nextSeason();
+        CareerStore.save(c);
+        go('career');
+      }
+      break;
+    }
     case 'rematch':
       if (game.mode === 'tournament') go('bracket');
+      else if (game.mode === 'career') go('career');
       else if (game.mode === 'penalties' || game.mode === 'training') startShootoutMatch(game.mode);
       else startExhibition();
       break;
     default:
+      if (id.startsWith('buy-') && game.career) {
+        game.career.buyPlayer(Number(id.slice(4)));
+        CareerStore.save(game.career);
+        buildButtons();
+        break;
+      }
+      if (id.startsWith('sell-') && game.career) {
+        game.career.sellPlayer(Number(id.slice(5)));
+        CareerStore.save(game.career);
+        buildButtons();
+        break;
+      }
       if (game.screen === 'teams') {
         const team = TEAMS.find((t) => t.id === id);
         if (team) {
@@ -333,6 +456,10 @@ function clickButton(id) {
           if (game.mode === 'tournament') {
             game.tournament = new Tournament(team.id, (Math.random() * 1e9) | 0);
             go('bracket');
+          } else if (game.mode === 'career') {
+            game.career = new Career(team.id, (Math.random() * 1e9) | 0);
+            CareerStore.save(game.career);
+            go('career');
           } else if (game.mode === 'penalties' || game.mode === 'training') {
             startShootoutMatch(game.mode);
           } else {
@@ -364,6 +491,11 @@ function handleKeys() {
   }
   if (game.screen === 'match') {
     if (input.hit('KeyP')) { game.paused = !game.paused; buildButtons(); }
+    if (game.paused && game.match) {
+      for (let i = 0; i < 5; i += 1) {
+        if (input.hit(`Digit${i + 1}`)) game.match.substitute(i);
+      }
+    }
     if (input.hit('Escape')) { sounds.stopCrowd(); go('title'); }
     return;
   }
@@ -374,13 +506,17 @@ function handleKeys() {
     else if (game.screen === 'records' || game.screen === 'help') go('title');
     else if (game.screen === 'bracket') go('title');
     else if (game.screen === 'result') go('title');
+    else if (game.screen === 'career') go('title');
+    else if (game.screen === 'transfers') go('season-end');
+    else if (game.screen === 'season-end') go('title');
   }
   if (game.screen === 'title' && input.hit('Enter')) go('modes');
   if (game.screen === 'modes') {
     if (input.hit('Digit1')) clickButton('exhibition');
-    if (input.hit('Digit2')) clickButton('tournament');
-    if (input.hit('Digit3')) clickButton('penalties');
-    if (input.hit('Digit4')) clickButton('training');
+    if (input.hit('Digit2')) clickButton('career');
+    if (input.hit('Digit3')) clickButton('tournament');
+    if (input.hit('Digit4')) clickButton('penalties');
+    if (input.hit('Digit5')) clickButton('training');
   }
 }
 
@@ -422,6 +558,9 @@ function render() {
     case 'teams': drawTeamSelect(ctx, game); break;
     case 'options': drawOptions(ctx, game); break;
     case 'bracket': drawBracket(ctx, game); break;
+    case 'career': drawCareer(ctx, game); break;
+    case 'transfers': drawTransfers(ctx, game); break;
+    case 'season-end': drawSeasonEnd(ctx, game); break;
     case 'match': drawMatch(ctx, game); if (game.paused) drawPaused(ctx, game); break;
     case 'result': drawResult(ctx, game); break;
     case 'records': drawRecords(ctx, game); break;

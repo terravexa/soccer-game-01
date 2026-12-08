@@ -11,6 +11,7 @@ export function makePlayer(team, idx, def) {
   return {
     team, idx, name: def.name, number: def.number, pos: def.pos,
     pace: def.pace, shot: def.shot, pass: def.pass, staminaStat: def.stamina,
+    age: def.age ?? 24, onPitch: idx < 11,
     x: 0, y: 0, vx: 0, vy: 0, stamina: 100, targetX: 0, targetY: 0,
     face: team === 0 ? 0 : Math.PI, slide: 0, flash: 0,
   };

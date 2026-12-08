@@ -6,6 +6,7 @@ import { TEAMS, WEATHERS } from './config.js';
 import { makeRng, pick } from './random.js';
 import { Match } from './match.js';
 import { Tournament, teamById } from './tournament.js';
+import { Career } from './career.js';
 
 const STEP = 1 / 60;
 
@@ -77,6 +78,16 @@ export function stageShot(name, game) {
         color: ['#ffe14d', '#ff5a3c', '#7CFC66', '#4db2ff', '#fff'][Math.floor(rng() * 5)],
       });
     }
+    return;
+  }
+  if (name === 'career') {
+    // A real career five rounds in: the league table, the squad and the
+    // next fixture are all genuine state from a seeded simulation.
+    const career = new Career('harbour', 99);
+    for (let r = 0; r < 5; r += 1) career.simulatePlayerMatch();
+    game.career = career;
+    game.mode = 'career';
+    game.screen = 'career';
     return;
   }
   if (name === 'tournament') {
